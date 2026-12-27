@@ -28,6 +28,7 @@ ZIPS = {
 
 OPTIONAL_ZIPS = {
     "certainty_coding.zip": ROOT / "_enrich" / "coding" / "certainty",
+    "additions_v2.1.0.zip": ROOT / "_enrich" / "additions_v2.1.0",
 }
 
 OPTIONAL_LOOSE = {
@@ -68,7 +69,7 @@ def unpack(deposit: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--deposit", type=Path, required=True, help="folder with the downloaded Zenodo v2.0.0 deposit files")
+    ap.add_argument("--deposit", type=Path, required=True, help="folder with the downloaded Zenodo deposit files")
     args = ap.parse_args()
     unpack(args.deposit.resolve())
     print("done. next: python _enrich/scripts/mc_qa_audit.py --label mc_t2 --cards 0")

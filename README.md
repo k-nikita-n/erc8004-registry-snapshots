@@ -1,11 +1,12 @@
 # ERC-8004 registry snapshots — collection and QA code
 
-MIT · tag `v2.0.0` · companion to the Zenodo deposit https://doi.org/10.5281/zenodo.22047444 (v2.0.0)
+MIT · tag `v2.1.0` · companion to the Zenodo deposit v2.1.0, https://doi.org/10.5281/zenodo.25663835 (all versions: https://doi.org/10.5281/zenodo.22047444)
 
 Python 3.10+ code that produced and audits two complete snapshots of the ERC-8004
 Identity Registry on 13 EVM networks (`mc_t1` 2026-08-10, `mc_t2` 2026-08-16), plus the
-follow-up certainty-stratum validation, two-phase estimator simulation, and 47-day
-liveness/network pass (`mc_t3p`, 2026-10-02).
+follow-up certainty-stratum validation, two-phase estimator simulation, 47-day
+liveness/network pass (`mc_t3p`, 2026-10-02), and protocol-aware audit of sampled
+endpoints (`mc_t4a`, 2026-12-19).
 The data files themselves are **not** in this repository; they are the Zenodo
 deposit (CC0). This repository is the Code Availability of the Data Descriptor
 that documents the deposit and of the analysis paper built on these snapshots.
@@ -27,7 +28,8 @@ erc8004-registry-snapshots/
   _enrich/coding/           # from coding.zip
   _enrich/coding/certainty/ # from certainty_coding.zip (v2.0.0+)
   _enrich/multichain/mc_t3p/p2_results.json  # from p2_results.json (v2.0.0+)
-  analysis_v2/              # two-phase protocol simulation, certainty scoring, and mc_t3p network pass
+  _enrich/additions_v2.1.0/ # from additions_v2.1.0.zip (v2.1.0+)
+  analysis_v2/              # two-phase protocol simulation, certainty scoring, mc_t3p network pass, and deposit statistics
 ```
 
 ## Verify the deposited files (no RPC, no cache)
@@ -44,11 +46,12 @@ MC_DIST=/path/to/zenodo/download python _enrich/scripts/mc_verify_deposit.py
 python _enrich/scripts/mc_qa_audit.py --label mc_t1 --cards 0
 python _enrich/scripts/mc_qa_audit.py --label mc_t2 --cards 0
 python analysis_v2/certainty_score_deposit.py
+python analysis_v2/deposit_statistics.py
 ```
 
 To reproduce the two-phase estimator coverage grid, modified-Wilson check, label-error
 sensitivity, and heavy-tailed finite-population simulations offline from the unpacked
-`v2.0.0` deposit (requires `numpy` and `scipy`, included in `requirements.txt`):
+deposit (v2.0.0 or later; requires `numpy` and `scipy`, included in `requirements.txt`):
 
 ```bash
 python analysis_v2/p1_estimator/p1_coverage.py
@@ -59,7 +62,7 @@ python analysis_v2/p1_estimator/p1_weights_sim.py
 ```
 
 To rebuild all Data Descriptor and analysis-paper figures offline from the unpacked
-`v2.0.0` deposit (requires `matplotlib`):
+deposit (v2.0.0 or later; requires `matplotlib`):
 
 ```bash
 python _enrich/scripts/make_figures.py
@@ -67,7 +70,7 @@ python analysis_v2/make_v2_figures.py
 ```
 
 `mc_verify_deposit.py` reads the downloaded archives directly (`MC_DIST` points at the
-folder holding them) and runs 75 checks that close inside the deposit: checksums, each
+folder holding them) and runs 91 checks that close inside the deposit: checksums, each
 census against its own metadata, the panel against the census on every shared column,
 flag `C` re-derived from `service_classes`, the tier histogram and strata against
 `MC_SUMMARY`, every surrogate group checked for internal uniformity, the probe records
@@ -77,11 +80,13 @@ hostnames, the annotation layer rebuilt from its raw labels (κ recomputed,
 coding layer verified against `mc_t2` probes and coder-1 controls, `p2_results.json`
 checked for URL-free schema integrity, the mc_t1 re-probe layer (`probes_s11_repair.json`,
 summarised by `MC_ENDPOINT_UNIT_repaired.json`) recomputed against the reconstruction it
-corroborates, and the two snapshots compared for churn. Exit status is non-zero if
-anything fails.
+corroborates, the two snapshots compared for churn, and the v2.1.0 additions checked
+against the panels and probe records (token–endpoint tables, observation flags, 47-day
+re-probe, protocol-aware audit, coding subtypes, bulk-issuer tables). Exit status is
+non-zero if anything fails.
 
-`mc_qa_audit.py` is the independent recomputation of the headline figures from the CSV and
-JSON files, plus the codebook invariants: 163 checks per snapshot against a deposit, 164
+`mc_qa_audit.py` recomputes the headline figures from the CSV and
+JSON files and checks the codebook invariants: 163 checks per snapshot against a deposit, 164
 against a working copy. `--cards 0` skips the card-hash-vs-cache layer, which needs the
 fetch cache and the raw `tokenURI`; neither is deposited, and on an unpacked deposit the
 layer says so and stops. Expected: both runs exit 0 with no discrepancies.
@@ -131,18 +136,23 @@ collection dates.
 | `rpc_pool.py`, `r_spec.py` | RPC pooling; pre-registered probeability filter |
 | `mc_deposit_shape.py` | the derivations that describe registrant text: media type, vocabulary, error class |
 | `build_package.py` | assembles the deposit from the working tree under a strict allowlist and applies those derivations |
-| `mc_verify_deposit.py` | the 75 checks that close inside the deposit |
+| `mc_verify_deposit.py` | the 91 checks that close inside the deposit |
 | `mc_stub_crosscheck.py` | the derivation checked against third-party verbatim data |
-| `mc_qa_audit.py` | independent recomputation of headlines + invariants |
-| `mc_qa_endpoint_unit.py` | S11mc (distinct live endpoints; rebuilds from raw `uri_cache` on the working copy; on a deposit `MC_ENDPOINT_UNIT.json` ships precomputed) |
+| `mc_qa_audit.py` | recomputation of headlines + invariants |
+| `mc_qa_endpoint_unit.py` | S11mc (distinct live protocol-signature endpoints of `S9mc` tokens; rebuilds from raw `uri_cache` on the working copy; on a deposit `MC_ENDPOINT_UNIT.json` ships precomputed) |
 | `mc_recover_probes.py` | reconstructs `mc_t1/probes.json` from the frozen panels via D/E constraints and verifies exact panel rescoring |
 | `mc_s11_repair.py` | re-probes under-determined `mc_t1` endpoints; writes the `probes_s11_repair.json` / `MC_ENDPOINT_UNIT_repaired.json` audit layer |
 | `mc_qa_reputation.py` | reputation-layer QA (runs offline on the unpacked deposit) |
 | `mc_probe_method_audit.py` | GET vs. POST JSON-RPC / `agent-card.json` probe comparison (live network) |
 | `mc_coding_sample.py`, `mc_coding_annotator_packages.py`, `mc_adjudicate.py` | stratified sample and annotation tooling (`mc_adjudicate.py` runs offline on the unpacked deposit) |
+| `mc_token_endpoints.py` | token–endpoint tables (needs the working copy's card cache) |
+| `mc_protocol_audit.py` | protocol-aware audit `mc_t4a`: GET, MCP `initialize` POST, and well-known card on a random endpoint sample (live network) |
+| `mc_coding_subtypes.py` | response subtype of each coded endpoint from its stored snippet (needs the working copy) |
+| `build_v210_layers.py` | the other tables of `additions_v2.1.0.zip` (needs the working copy) |
 | `make_figures.py` | rebuilds the dataset pipeline and per-network figures offline from the unpacked summaries (needs `matplotlib`) |
 | `analysis_v2/certainty_score_deposit.py` | recomputes the certainty-stratum PPV estimate directly from the unpacked `certainty_coding.zip` (deposit v2.0.0) |
 | `analysis_v2/make_v2_figures.py` | rebuilds the four measurement-study figures (`fig1_estimator`, `fig2_per_network`, `fig3_concentration`, `fig4_hosting`) offline from an unpacked v2.0.0 deposit (needs `matplotlib`) |
+| `analysis_v2/deposit_statistics.py` | endpoint outcomes, snapshot changes, coder agreement, and audit rates, recomputed offline from the unpacked deposit |
 | `analysis_v2/p1_estimator/*.py` | offline coverage across 108 designs (`p1_coverage.py`, `p1_tables.py`), modified-Wilson check (`p1_mwilson.py`), label-error bounds (`p1_label_error.py`), and heavy-weight simulation (`p1_weights_sim.py`); `p1_weights_extract.py` and `certainty_coding/{build_package,score,token_level}.py` document working-copy construction |
 | `analysis_v2/p2_network/*.py` | 47-day endpoint re-probe (`reprobe.py`), sequential per-host circuit-breaker verification (`repair_breaker.py`), DNS/TLS/HEAD network pass (`netlayer.py`), and aggregate-only analysis (`p2_analysis.py` → `p2_results.json`; requires working copy + live network) |
 
@@ -154,7 +164,8 @@ regenerated files match byte for byte.
 
 `build_package.py` reads the unpublished working tree and writes the sanitized
 Zenodo `v2.0.0` deposit (`submission/Zenodo/dist_submission/`) under an explicit
-allowlist; it is shipped so the deposit construction is auditable.
+allowlist; it is shipped so the deposit construction is auditable. Deposit `v2.1.0` keeps
+those data files and adds `additions_v2.1.0.zip`.
 
 Re-running the **collection** (census / fetch / mint) requires public RPC access and
 hours of wall time; it is not needed to verify the deposit.

@@ -4,6 +4,7 @@ _enrich/multichain/
 _enrich/mint/
 _enrich/reputation/
 _enrich/coding/
+_enrich/additions_v2.1.0/
 
 # generated reports (QA audits, cross-check output)
 _enrich/reports/

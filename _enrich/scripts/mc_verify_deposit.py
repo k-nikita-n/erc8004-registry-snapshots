@@ -1,8 +1,8 @@
-"""Offline integrity verification for the Zenodo v2.0.0 deposit (75 checks).
+"""Offline integrity verification for the Zenodo v2.1.0 deposit (91 checks).
 
 Verifies SHA-256 checksums, census/panel joins, structural stub invariants,
 surrogate-key schemas, probe/repair layers, blind coding layers, 47-day
-aggregates, and cross-snapshot consistency without external data or RPC access.
+aggregates, v2.1.0 additions, and cross-snapshot consistency without external data or RPC access.
 
     python mc_verify_deposit.py
     MC_DIST=/path/to/dist python mc_verify_deposit.py
@@ -16,11 +16,12 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -438,6 +439,138 @@ def p2_network() -> None:
           "p2_results.json denominators match mc_t2")
 
 
+ADDITIONS = "additions_v2.1.0.zip"
+ADDITION_MEMBERS = {
+    "token_endpoints_mc_t1.csv", "token_endpoints_mc_t1_unlinked.csv", "token_endpoints_mc_t2.csv",
+    "endpoint_units_mc_t2.json", "probes_observation_mc_t2.csv", "probes_mc_t3p.csv",
+    "protocol_audit_mc_t4a.csv", "coding_subtypes.csv",
+    "reputation_issuers_mc_t1.csv", "reputation_issuers_mc_t2.csv",
+    "reputation_outside_bulk_mc_t1.csv", "reputation_outside_bulk_mc_t2.csv",
+}
+HOSTNAME = re.compile(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|xyz|app|dev|network|tech|co|me)\b", re.I)
+
+
+def additions(panel: dict[str, list[dict[str, str]]]) -> None:
+    """Token-endpoint links, observation flags, follow-up probes, coding subtypes, bulk-issuer tables."""
+    if not (DIST / ADDITIONS).is_file():
+        print(f"\n({ADDITIONS} not present)")
+        return
+    print(f"\n=== v2.1.0 additions ({ADDITIONS}) ===")
+    z = members(ADDITIONS)
+    names = set(z.namelist())
+    check(names == ADDITION_MEMBERS, f"{ADDITIONS} holds exactly the {len(ADDITION_MEMBERS)} documented files",
+          f"missing {sorted(ADDITION_MEMBERS - names)}, extra {sorted(names - ADDITION_MEMBERS)}")
+    text = {n: z.read(n).decode("utf-8") for n in names & ADDITION_MEMBERS}
+    leaks = [n for n, t in text.items() if "://" in t or HOSTNAME.search(t)]
+    check(not leaks, "no added file carries a URL or hostname", f"in {leaks}")
+    rd = lambda n: list(csv.DictReader(io.StringIO(text[n])))
+
+    probes = {l: json.loads(members(f"panels_{l}.zip").read("probes.json").decode("utf-8")) for l in LABELS}
+    for label in LABELS:
+        te = rd(f"token_endpoints_{label}.csv")
+        pr = probes[label]
+        bad = [r for r in te if r["endpoint_group"] not in pr
+               or str(pr[r["endpoint_group"]]["host_group"] or "") != r["host_group"]]
+        check(not bad, f"[{label}] every token-endpoint row joins probes.json on endpoint_group and host_group",
+              f"{len(bad)} do not")
+        eps = defaultdict(list)
+        for r in te:
+            eps[(r["chain"], r["agent_id"])].append(r["endpoint_group"])
+        unlinked = set()
+        if label == "mc_t1":
+            unlinked = {(r["chain"], r["agent_id"]) for r in rd("token_endpoints_mc_t1_unlinked.csv")}
+        mism = linked = 0
+        for row in panel[label]:
+            k = (row["chain"], row["agent_id"])
+            if row["B"] != "1" or k in unlinked:
+                continue
+            linked += 1
+            lst = eps.get(k, [])
+            lst_p = [g for g in lst if pr[g]["probeable_rspec"] == 1]
+            for (dk, ek), group in ((("D", "E"), lst), (("D_prime", "E_prime"), lst_p)):
+                d = str(int(any(pr[g]["live"] for g in group))) if group else ""
+                e = str(int(any(pr[g]["agentish"] for g in group))) if group else ""
+                if row[dk] != d or row[ek] != e:
+                    mism += 1
+        check(mism == 0, f"[{label}] token-endpoint tables reproduce D, E, D_prime, E_prime for all "
+                         f"{linked:,} linked tokens with a valid card", f"{mism} flag pairs differ")
+        if label == "mc_t1":
+            b1 = sum(1 for r in panel[label] if r["B"] == "1")
+            check(linked + len(unlinked) == b1 and all(
+                k in {(r["chain"], r["agent_id"]) for r in panel[label] if r["B"] == "1"} for k in unlinked),
+                f"[mc_t1] linked {linked:,} + unlinked {len(unlinked):,} = all {b1:,} tokens with a valid card")
+        if label == "mc_t2":
+            s9 = {(r["chain"], r["agent_id"]) for r in panel[label] if r["S9mc"] == "1"}
+            use = Counter()
+            for k in s9:
+                for g in set(eps.get(k, [])):
+                    if pr[g]["probeable_rspec"] == 1 and pr[g]["agentish"] == 1:
+                        use[g] += 1
+            uniq = sum(1 for k in s9 if any(use[g] >= 2 for g in set(eps.get(k, []))))
+            inc = sum(n for n in use.values() if n >= 2)
+            unit = json.loads(text["endpoint_units_mc_t2.json"])
+            summ = json.loads(members("panels_mc_t2.zip").read("MC_ENDPOINT_UNIT.json").decode("utf-8"))
+            check(len(use) == summ["S11mc_distinct_live_endpoints"] == unit["S11mc_distinct_live_protocol_signature_endpoints"]
+                  and inc == summ["tokens_on_shared_endpoint"] == unit["token_endpoint_incidences_on_shared_endpoints"]
+                  and uniq == unit["unique_S9mc_tokens_on_shared_endpoints"],
+                  f"[mc_t2] S11mc {len(use):,}, {uniq:,} tokens and {inc:,} incidences on shared endpoints "
+                  "recompute from the token-endpoint table")
+
+    obs = rd("probes_observation_mc_t2.csv")
+    pr2 = probes["mc_t2"]
+    c = Counter(r["observation"] for r in obs)
+    dead = sum(1 for r in pr2.values() if r.get("error") == "host_dead")
+    check(len(obs) == len(pr2) and {r["endpoint_group"] for r in obs} == set(pr2)
+          and c["breaker_skipped"] == dead
+          and all((r["observation"] == "breaker_skipped") == (pr2[r["endpoint_group"]].get("error") == "host_dead")
+                  and r["rounds_requested"] == ("0" if r["observation"] == "breaker_skipped" else str(pr2[r["endpoint_group"]]["rounds"]))
+                  for r in obs),
+          f"probes_observation_mc_t2.csv: {c['observed']:,} observed, {c['breaker_skipped']:,} breaker-skipped, "
+          f"{c['observed_single_round']} single-round, consistent with probes.json")
+
+    t3 = rd("probes_mc_t3p.csv")
+    ph = Counter(r["phase"] for r in t3)
+    check(len(t3) == len(pr2) and {r["endpoint_group"] for r in t3} == set(pr2)
+          and ph["sequential_repair"] == 2054,
+          f"probes_mc_t3p.csv covers the {len(pr2):,} mc_t2 endpoints; {ph['sequential_repair']:,} from the sequential repair")
+
+    pa = rd("protocol_audit_mc_t4a.csv")
+    check(pa and all(r["endpoint_group"] in pr2 for r in pa),
+          f"protocol_audit_mc_t4a.csv: all {len(pa):,} rows join mc_t2 probes.json", "rows outside mc_t2")
+
+    sub = rd("coding_subtypes.csv")
+    sheet = rows_of(members("coding.zip"), "coding_sheet.csv")
+    check(len(sub) == len(sheet) == 300
+          and {(r["idx"], r["endpoint_group"]) for r in sub} == {(r["idx"], r["endpoint_group"]) for r in sheet},
+          "coding_subtypes.csv covers the 300 coded endpoints of coding.zip")
+
+    for label in LABELS:
+        rep = members(f"reputation_{label}.zip")
+        pairs = []
+        for n in rep.namelist():
+            if "/clients_head" in n and n.endswith(".csv"):
+                ch = n.split("/")[0]
+                pairs += [(ch, r["agent_id"], r["client_address"].lower()) for r in rows_of(rep, n)]
+        iss = rd(f"reputation_issuers_{label}.csv")
+        vol = Counter(a for _c, _a, a in pairs)
+        bulk = {a for a, n in vol.items() if n >= 1000}
+        check(sum(int(r["feedback_rows"]) for r in iss) == len(pairs)
+              and all(vol[r["client_address"]] == int(r["feedback_rows"])
+                      and (r["bulk_issuer"] == "1") == (r["client_address"] in bulk) for r in iss),
+              f"[{label}] reputation_issuers: {len(iss):,} issuers, {len(pairs):,} rows, {len(bulk)} bulk issuers "
+              "(>= 1,000 rows), recomputed from the reputation archive")
+        out = rd(f"reputation_outside_bulk_{label}.csv")
+        per = defaultdict(lambda: [0, 0])
+        for ch, aid, a in pairs:
+            per[(ch, aid)][0] += 1
+            per[(ch, aid)][1] += a not in bulk
+        check(len(out) == len(per) and all(
+            per[(r["chain"], r["agent_id"])] == [int(r["clients_raw"]), int(r["clients_outside_bulk"])]
+            and r["has_feedback_outside_bulk"] == str(int(int(r["clients_outside_bulk"]) > 0)) for r in out),
+            f"[{label}] reputation_outside_bulk: {sum(1 for r in out if r['has_feedback_outside_bulk'] == '1'):,} "
+            f"of {len(out):,} tokens with feedback have it from outside the bulk issuers")
+
+
 def churn(t1: list[dict[str, str]], t2: list[dict[str, str]]) -> None:
     print("\n=== the two snapshots against each other ===")
     a = {(r["chain"], r["agent_id"]): r for r in t1}
@@ -476,6 +609,7 @@ def main() -> int:
     certainty_coding(probe_groups)
     p2_network()
     churn(panel["mc_t1"], panel["mc_t2"])
+    additions(panel)
 
     print("\n" + "=" * 62)
     print(f"checks passed: {passed}/{passed + failed}")
